@@ -163,9 +163,47 @@ SAMPIC flag selects a flat synthetic 512-channel monitoring geometry; it is
 not a calibrated detector geometry. Without the flag the existing geometry
 fixture remains unchanged.
 
-The simulated workflow also starts the publisher's separate operator panel at
-**http://127.0.0.1:8090/**. It controls publication cadence, manual histogram resets,
-and automatic reset on a new run (enabled by default). The MIDAS DQM page remains
-a viewer. STOP preserves a final snapshot; the next START resets monitoring state
-unless the operator disables that policy. See the publisher Gaudi extension README
-for configuration and supported runtime controls.
+The DQM dashboard now includes a custom **Pipeline controls** tab. Use the tab
+bar's **+ → Pipeline controls** menu to add it to any saved layout. It controls
+publication cadence, automatic run resets, manual all/selected resets, and
+supported source plot settings through the gateway and publisher. Every change
+requires a confirmation explaining its effect on other clients and a freshly
+entered password (default **pioneer**). Viewing or refreshing the tab is read-only.
+
+The existing loopback operator panel remains available at
+**http://127.0.0.1:8090/** and uses the same password/confirmation requirements.
+Set `PIONEER_DQM_CONTROL_PASSWORD` in `.env` to override the default for both
+publisher and gateway. Passwords are never saved in a dashboard layout.
+
+With automatic reset enabled, STOP publishes the completed run's final snapshot
+before clearing internal accumulators. That snapshot remains visible until the
+next START or an explicit operator action; START publishes a new monitoring epoch.
+Pause/resume and logger subruns do not reset counts. Turning automatic reset off
+accumulates across run boundaries. Plot configuration persists for the publisher
+session, including across runs; restarting reloads the job defaults.
+
+Changing source bins/ranges discards only that plot's existing counts/history.
+Available live settings include 1D ROOT histogram bin counts/ranges, ATAR 2D
+bin counts/ranges and rolling-event limits, multiplicity limits, and baseline/noise
+history windows. Geometry, sampling periods, calibration and algorithm selection
+require a restart. These source settings differ from local tab zoom/pause/refresh
+controls, which affect only the current viewer.
+
+The control integration check launches its own isolated demo, exercises rejected
+and confirmed writes, selected resets and source binning, and STOP/START plus
+pause/resume. Stop any running demo first, then run:
+
+```sh
+source .env
+python3 scripts/test_controls.py
+```
+
+It stops its own processes on exit. The test intentionally clears the demo's
+monitoring counts and stores its launch log in `.runtime/`.
+
+Grouped plot controls use one searchable detector/path tree for resets and
+settings. Compatible selections share an editor; only edited fields are sent.
+Mixed plot types can reset together but cannot share settings. Pulse-integral
+bounds offer fixed limits or a fresh sample-based calibration with independent
+lower/upper sigma widths (for example minus 2 sigma/plus 1 sigma). Other plots
+retain their data. Batch controls support 4096 targets with a 1 MiB payload.

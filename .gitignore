@@ -2,6 +2,7 @@
 .runtime/
 
 /.artifacts/
+.context/
 
 TODO.md
 todo.md

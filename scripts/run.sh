@@ -92,13 +92,22 @@ if [[ ! -f "$FRONTEND/build/index.html" ]]; then
     exit 1
 fi
 
+# Refuse a second launch before replacing logs or installing cleanup handlers.
+# In particular, a rejected simulator supervisor must not stop another demo.
+mkdir -p "$RUNTIME_DIR"
+exec 9>"$RUNTIME_DIR/demo.lock"
+if ! flock -n 9 || pgrep -f "^$PUBLISHER/build/bin/zmq_publisher([[:space:]]|_|$)" >/dev/null; then
+    echo "[run, ERROR] A demo/publisher from this checkout is already running; stop it before launching another." >&2
+    exit 1
+fi
+
 cmake -E remove_directory "$LOG_DIR"
 cmake -E make_directory "$LOG_DIR"
 
 start_process() {
     local name=$1
     shift
-    setsid "$@" >"$LOG_DIR/$name.log" 2>&1 &
+    setsid "$@" 9>&- >"$LOG_DIR/$name.log" 2>&1 &
     PIDS+=("$!")
     NAMES+=("$name")
     echo "[run] Started $name (PID $!, log: $LOG_DIR/$name.log)"
@@ -118,7 +127,7 @@ cleanup() {
     CLEANING_UP=true
     trap - INT TERM EXIT
     echo "[run] Stopping DQM demo..."
-    if [[ -f "${DEMO_EXPTAB:-}" ]]; then
+    if [[ "${MIDAS_READY:-false}" == true && -f "${DEMO_EXPTAB:-}" ]]; then
         MIDAS_EXPTAB="$DEMO_EXPTAB" "$MIDASSYS/bin/mtransition" \
             -e "$EXPERIMENT" STOP >/dev/null 2>&1 || true
     fi
@@ -130,7 +139,7 @@ cleanup() {
     mapfile -t simulator_pids < <(
         pgrep -f "^$PUBLISHER/build/bin/zmq_publisher_(sampic|musip|hdsoc|wfd5)_simulator_frontend" \
             || true)
-    if [[ ${#simulator_pids[@]} -gt 0 ]]; then
+    if [[ "${MIDAS_READY:-false}" == true && ${#simulator_pids[@]} -gt 0 ]]; then
         kill -TERM "${simulator_pids[@]}" 2>/dev/null || true
     fi
     local deadline=$((SECONDS + 10))
@@ -189,6 +198,23 @@ start_process gateway \
     "$GATEWAY/scripts/run.sh" \
     --config "$GATEWAY/config/config.json" --port "$GATEWAY_PORT"
 
+# Gaudi is a publisher grandchild: wait -n cannot see it exit. Watch its fatal
+# errors so the demo cannot keep serving a frozen snapshot after it has died.
+start_process pipeline-monitor python3 -u -c '
+import re, sys, time
+fatal = re.compile(r"EventSelector\s+ERROR|ApplicationMgr\s+FATAL|Could not connect to Gaudi sidecar:")
+with open(sys.argv[1], errors="replace") as log:
+    while True:
+        line = log.readline()
+        if not line:
+            time.sleep(0.2)
+            continue
+        if fatal.search(line):
+            print("Gaudi pipeline failed: " + line.strip(), flush=True)
+            sys.exit(1)
+' "$LOG_DIR/publisher.log"
+PIPELINE_MONITOR_PID=${PIDS[-1]}
+
 for _ in $(seq 1 100); do
     if curl --silent --fail "http://127.0.0.1:$GATEWAY_PORT/api/v1/health" \
         >/dev/null 2>&1; then
@@ -222,6 +248,11 @@ done
 
 CATALOG_READY=false
 for _ in $(seq 1 300); do
+    if ! kill -0 "$PIPELINE_MONITOR_PID" 2>/dev/null; then
+        cat "$LOG_DIR/pipeline-monitor.log" >&2
+        echo "[run, ERROR] Inspect $LOG_DIR/publisher.log" >&2
+        exit 1
+    fi
     if curl --silent --fail "http://127.0.0.1:$GATEWAY_PORT/api/v1/catalog" \
         | python3 -c \
             'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("products") else 1)' \
